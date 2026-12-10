@@ -114,8 +114,8 @@ async def test_project(dut):
 
 @cocotb.test()
 async def compare_reference(dut):
-    cocotb.pass_test()  # Skip test for now - add reference PNGs to test/reference/ to enable it
-
+    # Image regression: compare captured frames against the reference PNGs
+    # in test/reference/ (validates RTL and gate-level renders stay identical).
     for img in glob.glob("output/frame*.png"):
         basename = img.removeprefix("output/")
         dut._log.info(f"Comparing {basename} to reference image")
