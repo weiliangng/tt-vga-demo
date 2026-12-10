@@ -46,7 +46,9 @@ module hvsync_generator(clk, reset, hsync, vsync, display_on, hpos, vpos);
   always @(posedge clk)
   begin
     hsync <= ~(hpos>=H_SYNC_START && hpos<=H_SYNC_END);
-    if(hmaxxed)
+    if (reset)
+      hpos <= 0;            // explicit sync reset (keeps gate-level sim X-safe)
+    else if(hmaxxed)
       hpos <= 0;
     else
       hpos <= hpos + 1;
@@ -56,7 +58,9 @@ module hvsync_generator(clk, reset, hsync, vsync, display_on, hpos, vpos);
   always @(posedge clk)
   begin
     vsync <= ~(vpos>=V_SYNC_START && vpos<=V_SYNC_END);
-    if(hmaxxed)
+    if (reset)
+      vpos <= 0;            // explicit sync reset (keeps gate-level sim X-safe)
+    else if(hmaxxed)
       if (vmaxxed)
         vpos <= 0;
       else

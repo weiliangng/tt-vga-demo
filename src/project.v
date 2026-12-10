@@ -142,6 +142,7 @@ module tt_um_weiliangng_vga_demo(
       r1 <= 0;
       r2 <= 0;
       title_r <= 0;
+      title_r_pixels_in_scanline <= 0;
     end else begin
       if (vsync) begin
         r1 <= 0;
