@@ -9,15 +9,18 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-This project is a modified version of the **"Drop"** ASIC demoscene entry (based on [rejunity/tt08-vga-drop](https://github.com/rejunity/tt08-vga-drop), Apache-2.0). It is a pure HDL audio/visual demo: no CPU, no GPU, no RAM — it *races the beam*, computing every pixel of the 640x480@60Hz VGA signal (25.175 MHz pixel clock) on the fly as the scanline is drawn.
+This project is a modified version of the **"Drop"** ASIC demoscene entry (based on [rejunity/tt08-vga-drop](https://github.com/rejunity/tt08-vga-drop), Apache-2.0). It is a pure HDL audio/visual demo: no CPU, no GPU, no RAM — it *races the beam*, computing every pixel of the 640x480@60Hz VGA signal (25.175 MHz pixel clock) on the fly as the scanline is drawn. The zoom arithmetic is pipelined so the design closes timing at 25 MHz on GF180MCU.
 
 The `hvsync_generator` module produces the horizontal/vertical sync timing and reports the current beam position (`x`, `y`). Clever incremental arithmetic (no multipliers or framebuffers) computes the visuals per scanline: circle/stripes/tunnel effects, a Sierpinsky fractal, and the "Drop" title rings. A 12-bit frame counter drives the scene sequencing — the demo cycles through 8 "parts" (title + wakes, fractals, drop zooms, tunnel, wakes).
 
-**The modification — a "glitcher"**: a 16-bit LFSR, advanced once per scanline, drives a frame timer that alternates between short glitch pulses (~100–350 ms) and quiet periods (~0.6–1.1 s, roughly one glitch per second). While a pulse is active it corrupts hardcoded values:
+**The modification — a "glitcher"**: a 16-bit LFSR, advanced once per scanline, drives a frame timer that alternates between short glitch pulses (~100–350 ms) and quiet periods (~0.6–1.1 s, roughly one glitch per second). At the start of each pulse the LFSR latches a random **mutation set**, and the pulse corrupts the demo coherently — every pulse fails differently:
 
-1. The image center gets a random per-scanline displacement of -16..+15 pixels (image warps/tears)
-2. The scene "part" selection is randomly overridden (random scene flashes)
-3. The color palette is randomly XOR-scrambled (visible area only — blanking stays black so sync integrity is preserved)
+1. **Scene pacing** — the frame counter freezes, fast-forwards or plays *backwards*
+2. **Radius** — an XOR bias on the zoom factor changes the drop/ring size, and the contraction rate inside the zoom multiplier
+3. **Width** — a bias on the zoom window shift thins or fattens the rings and tunnel
+4. **Colors** — swap the R/G channels, invert the image, or (in only ~1 of 4 pulses) the classic XOR palette scramble
+5. **Warp** — per-scanline displacement of the image center, amplitude randomly 0 / ±4 / ±8 / ±16 pixels
+6. **Scene flash** — random scene override, only in about half of the pulses
 
 The 8 output pins map directly to the TinyVGA Pmod pinout:
 

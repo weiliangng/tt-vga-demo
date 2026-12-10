@@ -81,27 +81,56 @@ module tt_um_weiliangng_vga_demo(
   //   - a glitch pulse: 6..21 frames  (~100..350 ms at 60 fps)
   //   - a quiet period: 35..66 frames (so a full cycle averages ~1 s)
   //
-  // While a glitch pulse is active, hardcoded values are corrupted:
-  //   1. the image center drift (offset_x/offset_y) gets a random
-  //      per-scanline displacement of -16..+15 pixels (image warps/tears)
-  //   2. the scene "part" selection gets randomly overridden
-  //      (random scene flashes), enabled per scanline by glitch_rnd[15]
-  //   3. the color palette gets randomly XOR-scrambled, enabled
-  //      per scanline by glitch_rnd[14]
+  // At the START of each glitch pulse, the LFSR latches a random
+  // "mutation set" (g_* registers). The pulse then corrupts the demo
+  // coherently, and every pulse corrupts it differently:
+  //   1. scene pacing (g_step): the frame counter freezes, fast-forwards
+  //      or plays BACKWARDS
+  //   2. radius (g_zoom): XOR bias on the zoom factor changes the
+  //      drop/ring size, and the contraction rate inside the multiply
+  //   3. width (g_wid): biases the zoom window shift, thinning or
+  //      fattening the rings and tunnel
+  //   4. colors (g_color): swap R/G channels, invert the image, or the
+  //      classic XOR palette scramble (only 1-in-4 pulses)
+  //   5. warp (g_wamp): per-scanline displacement of the image center,
+  //      amplitude 0 / ±4 / ±8 / ±16 pixels
+  //   6. scene flash (g_scene): random scene override, only in ~half
+  //      of the pulses
   // ------------------------------------------------------------------
   reg  [15:0] glitch_rnd;
   reg         glitch_active;
   reg  [5:0]  glitch_timer;
+  reg         glitch_d;
+
+  // Per-pulse "mutation set": latched from the LFSR when a glitch pulse
+  // starts, so each pulse corrupts the scene in a different *coherent*
+  // way instead of always applying the same noise overlay.
+  reg [1:0] g_step;    // frame counter step: 0=freeze, 1=+2, 2=+3, 3=rewind
+  reg [1:0] g_color;   // 0=none, 1=swap R/G, 2=invert, 3=XOR scramble
+  reg [1:0] g_wamp;    // scanline warp amplitude: 0=off, 1=±4, 2=±8, 3=±16 px
+  reg [1:0] g_wid;     // ring/tunnel width shift bias (0..3)
+  reg [5:0] g_zoom;    // zoom XOR bias -> mutates drop/ring radius
+  reg       g_scene;   // allow random scene override during this pulse
 
   wire glitch_tick_frame = (x == 0) && (y == 0);
   wire glitch_tick_line  = (x == 0) && video_active;
+  wire glitch_start      = glitch_active & ~glitch_d;
 
   always @(posedge clk) begin
     if (~rst_n) begin
       glitch_rnd    <= 16'hBEEF;
       glitch_active <= 1'b0;
       glitch_timer  <= 6'd60;
+      glitch_d      <= 1'b0;
+      g_step        <= 2'd1;
+      g_color       <= 2'd0;
+      g_wamp        <= 2'd0;
+      g_wid         <= 2'd0;
+      g_zoom        <= 6'd0;
+      g_scene       <= 1'b0;
     end else begin
+      glitch_d <= glitch_active;
+
       // new entropy once per scanline
       if (glitch_tick_line || glitch_tick_frame)
         glitch_rnd <= {glitch_rnd[14:0],
@@ -116,13 +145,41 @@ module tt_um_weiliangng_vga_demo(
         end else
           glitch_timer <= glitch_timer - 6'd1;
       end
+
+      // latch a fresh mutation set at the start of each glitch pulse
+      if (glitch_start) begin
+        g_step  <= glitch_rnd[1:0];
+        g_color <= glitch_rnd[3:2];
+        g_wamp  <= glitch_rnd[5:4];
+        g_wid   <= glitch_rnd[7:6];
+        g_zoom  <= glitch_rnd[15:10];
+        g_scene <= glitch_rnd[8];
+      end
     end
   end
 
   wire glitch = glitch_active;
 
-  wire signed [9:0] offset_x = frame/2 + (glitch ? $signed({glitch_rnd[4],  glitch_rnd[3:0]}) : 10'sd0);
-  wire signed [9:0] offset_y = frame   + (glitch ? $signed({glitch_rnd[10], glitch_rnd[9:6]}) : 10'sd0);
+  // scene pacing mutation: normal +1, else freeze / fast-forward / rewind
+  reg [2:0] frame_step;
+  always @* begin
+    case (g_step)
+      2'd0:    frame_step = 3'd0;  // freeze the demo
+      2'd1:    frame_step = 3'd2;  // fast forward
+      2'd2:    frame_step = 3'd3;  // faster
+      default: frame_step = 3'd7;  // -1: play backwards
+    endcase
+  end
+  wire [2:0] fc_step = glitch ? frame_step : 3'd1;
+
+  // scanline warp with LFSR-selected amplitude
+  wire        warp_on = glitch & (g_wamp != 2'd0);
+  wire [1:0]  wsh     = 2'd3 - g_wamp;   // 1->>>2 (±4), 2->>>1 (±8), 3->>>0 (±16)
+  wire signed [9:0] warp_x = $signed({{5{glitch_rnd[4]}},  glitch_rnd[3:0]}) >>> wsh;
+  wire signed [9:0] warp_y = $signed({{5{glitch_rnd[10]}}, glitch_rnd[9:6]}) >>> wsh;
+
+  wire signed [9:0] offset_x = frame/2 + (warp_on ? warp_x : 10'sd0);
+  wire signed [9:0] offset_y = frame   + (warp_on ? warp_y : 10'sd0);
 
   wire signed [9:0] center_x = 320+offset_x;
   wire signed [9:0] center_y = 240+offset_y;
@@ -218,7 +275,9 @@ module tt_um_weiliangng_vga_demo(
   reg         va_d1, va_d2, va_d3;
   reg         fc96_d1, fc96_d2, fc96_d3;
 
-  wire [7:0]  zoom      = 8'd128 - frame[6:0];                              // 1..128
+  wire [7:0]  zoom_raw  = 8'd128 - frame[6:0];                              // 1..128
+  // glitch mutates the zoom factor -> changes the drop/ring radius
+  wire [7:0]  zoom      = glitch ? (zoom_raw ^ {2'b00, g_zoom}) : zoom_raw;
   wire [3:0]  dot_shift = 4'd9 + (({1'b0, frame[6:4]} + 4'd1) >> 1);        // 9..13
   wire signed [19:0] r_shifted = r >>> (dot_shift - 4'd7);                  // shift 2..6
   wire [14:0] r_win     = r_shifted[14:0];
@@ -226,8 +285,12 @@ module tt_um_weiliangng_vga_demo(
 
   wire [15:0] dot_sq    = dot_r * dot_r;
   wire        zoom_mode = part_d1 == 5 | part_d1 == 6;
-  wire [13:0] dsq_win   = dot_sq >> (zoom_mode ? 4'd9 : 4'd7);
-  wire [20:0] dot2_prod = dsq_win * frame[6:0];                             // == original dot2[7:0]
+  // glitch biases the window shift -> thins/fattens rings & tunnel
+  wire [3:0]  s2        = (zoom_mode ? 4'd9 : 4'd7) + {2'b00, g_wid};
+  wire [13:0] dsq_win   = dot_sq >> s2;
+  // glitch mutates the contraction rate (frame) inside the multiply
+  wire [6:0]  frame_eff = glitch ? (frame[6:0] ^ {3'b000, g_zoom[3:0]}) : frame[6:0];
+  wire [20:0] dot2_prod = dsq_win * frame_eff;                             // == original dot2[7:0]
 
   // mode A/B select different angle and zoom factor for the stripes
   // if neither mode A nor B is chosen, then it's a tunnel effect
@@ -287,8 +350,9 @@ module tt_um_weiliangng_vga_demo(
   // 7: title + tunnel
 
 wire [2:0] part_org = frame_counter[9-:3];
-// during a glitch pulse, randomly override the scene selection
-wire [2:0] part = (glitch & glitch_rnd[15]) ? glitch_rnd[7-:3] : part_org;
+// during a glitch pulse, randomly override the scene selection - but only
+// in pulses whose mutation set allows it (about half)
+wire [2:0] part = (glitch & g_scene & glitch_rnd[15]) ? glitch_rnd[7-:3] : part_org;
 
 // Palette consumes the pipeline-delayed versions of part/out/title/dot,
 // so every term describes the same pixel (3 cycles ago).
@@ -303,10 +367,18 @@ wire [5:0] rgb_org =
                 { 6{title_d3 & fc96_d3 }  } :                 // title + tunnel, the title is delayed by 1.5 beat
                 { out[7-:2], out[7-:2], out[7-:2] } | {4'b0,~dot_d2[6-:2]};
 
-// during a glitch pulse, randomly XOR-scramble the palette (visible area only,
-// blanking stays black so sync/porch integrity is preserved)
+// glitch color effects, selected per pulse by the mutation set:
+//   0: geometry-only (no color change)  1: swap R/G channels
+//   2: invert (visible area only)       3: XOR palette scramble (the old static)
 wire [5:0] glitch_palette = {glitch_rnd[13:12], glitch_rnd[11:10], glitch_rnd[9:8]};
-assign {R,G,B} = rgb_org ^ ({6{glitch & glitch_rnd[14]}} & glitch_palette & {6{va_d3}});
+wire [1:0] cmode   = glitch ? g_color : 2'd0;
+wire [5:0] rgb_swap  = {rgb_org[3:2], rgb_org[5:4], rgb_org[1:0]};
+wire [5:0] rgb_invt  = rgb_org ^ {6{va_d3}};
+wire [5:0] rgb_scram = rgb_org ^ (glitch_palette & {6{va_d3}});
+assign {R,G,B} = (cmode == 2'd1) ? rgb_swap  :
+                 (cmode == 2'd2) ? rgb_invt :
+                 (cmode == 2'd3) ? rgb_scram :
+                 rgb_org;
 
   reg [11:0] frame_counter;
   reg frame_counter_frac;
@@ -318,9 +390,9 @@ assign {R,G,B} = rgb_org ^ ({6{glitch & glitch_rnd[14]}} & glitch_palette & {6{v
     end else begin
       
       if (x == 0 && y == 0) begin
-        frame_counter <= frame_counter + 1; // timer goes twice faster in VGA playground
-                                            // than in the actual demo to compensate
-                                            // for slower framerate in the browser
+        // step is normally +1; during a glitch pulse the mutation set can
+        // freeze, fast-forward or rewind the demo timeline
+        frame_counter <= frame_counter + fc_step;
       end
     end
   end
