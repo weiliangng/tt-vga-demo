@@ -1,20 +1,24 @@
 /*
- * Tiny Tapeout VGA project - default example (stripes pattern)
- * Based on the VGA Playground "Stripes" preset
- * (https://github.com/TinyTapeout/vga-playground, SPDX Apache-2.0, (c) Uri Shaked)
+ * "Drop" ASIC audio/visual demo. No CPU, no GPU, no RAM!
+ * Racing the beam, straight to VGA 640x480@60Hz.
+ * 3456 logic gates, 160 x 220 microns silicon area.
+ * Entry to Tiny Tapeout Demoscene 2024 competition:
+ *   https://tinytapeout.com/competitions/demoscene/
  *
- * ┌──────────────────────────────────────────────────────────────────────────┐
- * │ HOW TO ADD YOUR OWN DESIGN LATER:                                        │
- * │                                                                          │
- * │ 1. Develop & preview your design at https://vga-playground.com           │
- * │ 2. In the playground, rename your top module from `tt_um_vga_example`    │
- * │    to `tt_um_weiliangng_vga_demo` (must match `top_module` in            │
- * │    info.yaml and the instantiation in test/tb.v).                        │
- * │ 3. Either paste your logic into the "YOUR DESIGN" section below, or      │
- * │    add new files to src/ and list them in info.yaml (`source_files`)     │
- * │    AND in test/Makefile (`PROJECT_SOURCES`).                             │
- * │ 4. Push - the GDS action rebuilds automatically.                         │
- * └──────────────────────────────────────────────────────────────────────────┘
+ * Full version: https://github.com/rejunity/tt08-vga-drop
+ * VGA video recording: https://youtu.be/jJBU0J2ceMM
+ * Live recording from FPGA: https://youtu.be/rCupc2soGqo
+ *
+ * Copyright (c) 2024 Renaldas Zioma, Erik Hemming and Matthias Kampa
+ * Code is based on the VGA examples by Uri Shaked
+ * Inspired by "Memories" 256b demo by Desire
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * MODIFIED: added a pseudo-random "glitcher" that corrupts hardcoded
+ * values in short pulses roughly once per second (see GLITCHER below).
+ *
+ * Tiny Tapeout integration: top module renamed from tt_um_vga_example
+ * to tt_um_weiliangng_vga_demo to match info.yaml and test/tb.v.
  */
 
 `default_nettype none
@@ -36,12 +40,8 @@ module tt_um_weiliangng_vga_demo(
   wire [1:0] R;
   wire [1:0] G;
   wire [1:0] B;
-  wire video_active;
-  wire [9:0] pix_x;
-  wire [9:0] pix_y;
 
-  // TinyVGA PMOD pin mapping (uo_out drives the VGA Pmod):
-  // uo_out = {hsync, B[0], G[0], R[0], vsync, B[1], G[1], R[1]}
+  // TinyVGA PMOD https://github.com/mole99/tiny-vga
   assign uo_out = {hsync, B[0], G[0], R[0], vsync, B[1], G[1], R[1]};
 
   // Unused outputs assigned to 0.
@@ -51,46 +51,209 @@ module tt_um_weiliangng_vga_demo(
   // Suppress unused signals warning
   wire _unused_ok = &{ena, ui_in, uio_in};
 
-  // The hvsync_generator produces the 640x480@60Hz VGA timing and
-  // reports the current pixel position (pix_x, pix_y) and whether the
-  // beam is in the visible area (video_active). Keep this instance -
-  // your design just consumes pix_x / pix_y / video_active.
+  // Generate VGA signal, x and y coordinates
+  wire [9:0] x;
+  wire [9:0] y;
+  wire video_active;  
   hvsync_generator hvsync_gen(
     .clk(clk),
     .reset(~rst_n),
     .hsync(hsync),
     .vsync(vsync),
     .display_on(video_active),
-    .hpos(pix_x),
-    .vpos(pix_y)
+    .hpos(x),
+    .vpos(y)
   );
 
-  // ════════════════════════════════════════════════════════════════════
-  //  YOUR DESIGN STARTS HERE
-  //  (Below is the default "stripes" example - replace freely)
-  // ════════════════════════════════════════════════════════════════════
+  // Music synthesis is not included, check the full version: https://github.com/rejunity/tt08-vga-drop
+  // Only small part of music code that provides parameters for visuals is here
+  wire [12:0] timer = {frame_counter, frame_counter_frac};
+  wire beats_1_3 = timer[5:4] == 2'b10;
+  wire [4:0] envelopeB = 5'd31 - timer[3:0]*2;
 
-  reg [9:0] counter;
+  wire signed [9:0] frame = frame_counter[6:0];
 
-  wire [9:0] moving_x = pix_x + counter;
+  // ------------------------------------------------------------------
+  // GLITCHER
+  //
+  // A 16-bit LFSR (advanced once per scanline) drives a frame timer
+  // that alternates between:
+  //   - a glitch pulse: 6..21 frames  (~100..350 ms at 60 fps)
+  //   - a quiet period: 35..66 frames (so a full cycle averages ~1 s)
+  //
+  // While a glitch pulse is active, hardcoded values are corrupted:
+  //   1. the image center drift (offset_x/offset_y) gets a random
+  //      per-scanline displacement of -16..+15 pixels (image warps/tears)
+  //   2. the scene "part" selection gets randomly overridden
+  //      (random scene flashes), enabled per scanline by glitch_rnd[15]
+  //   3. the color palette gets randomly XOR-scrambled, enabled
+  //      per scanline by glitch_rnd[14]
+  // ------------------------------------------------------------------
+  reg  [15:0] glitch_rnd;
+  reg         glitch_active;
+  reg  [5:0]  glitch_timer;
 
-  assign R = video_active ? {moving_x[5], pix_y[2]} : 2'b00;
-  assign G = video_active ? {moving_x[6], pix_y[2]} : 2'b00;
-  assign B = video_active ? {moving_x[7], pix_y[5]} : 2'b00;
+  wire glitch_tick_frame = (x == 0) && (y == 0);
+  wire glitch_tick_line  = (x == 0) && video_active;
 
-  always @(posedge vsync, negedge rst_n) begin
+  always @(posedge clk) begin
     if (~rst_n) begin
-      counter <= 0;
+      glitch_rnd    <= 16'hBEEF;
+      glitch_active <= 1'b0;
+      glitch_timer  <= 6'd60;
     end else begin
-      counter <= counter + 1;
+      // new entropy once per scanline
+      if (glitch_tick_line || glitch_tick_frame)
+        glitch_rnd <= {glitch_rnd[14:0],
+                       glitch_rnd[15]^glitch_rnd[13]^glitch_rnd[12]^glitch_rnd[10]};
+
+      // glitch state machine ticks once per frame (~60 fps)
+      if (glitch_tick_frame) begin
+        if (glitch_timer == 6'd0) begin
+          glitch_active <= ~glitch_active;
+          glitch_timer  <= glitch_active ? 6'd35 + {1'b0, glitch_rnd[4:0]}  // quiet: ~0.6..1.1 s
+                                         : 6'd6  + {1'b0, glitch_rnd[3:0]}; // glitch: ~100..350 ms
+        end else
+          glitch_timer <= glitch_timer - 6'd1;
+      end
     end
   end
 
-  // ════════════════════════════════════════════════════════════════════
-  //  YOUR DESIGN ENDS HERE
-  // ════════════════════════════════════════════════════════════════════
+  wire glitch = glitch_active;
 
-  // Suppress unused signals warning
-  wire _unused_ok_ = &{moving_x, pix_y};
+  wire signed [9:0] offset_x = frame/2 + (glitch ? $signed({glitch_rnd[4],  glitch_rnd[3:0]}) : 10'sd0);
+  wire signed [9:0] offset_y = frame   + (glitch ? $signed({glitch_rnd[10], glitch_rnd[9:6]}) : 10'sd0);
+
+  wire signed [9:0] center_x = 320+offset_x;
+  wire signed [9:0] center_y = 240+offset_y;
+  wire signed [9:0] p_x = x - center_x;
+  wire signed [9:0] p_y = y - center_y + (beats_1_3 & part==6)*(envelopeB>>1)
+                                       + (beats_1_3 & part==1)*(16-envelopeB>>1);
+
+  reg signed [17:0] r1;
+  reg signed [18:0] r2;
+  wire signed [19:0] r = 2*(r1 - center_y*2) + r2 - center_x*2 + 2;
+
+  reg signed [13:0] title_r;
+  reg [5:0] title_r_pixels_in_scanline;
+
+  always @(posedge clk) begin
+    if (~rst_n) begin
+      r1 <= 0;
+      r2 <= 0;
+      title_r <= 0;
+    end else begin
+      if (vsync) begin
+        r1 <= 0;
+        r2 <= 0;
+      end
+
+      // no square/mul optimisation for iteratively calculating r = p_x^2+p_y^2
+      if (video_active & y == 0) begin
+        if (x < center_y)
+          r1 <= r1 + center_y;
+      end else if (x == 640) begin
+        // need to calculate (320+offset)^2
+        //  (320+offset) * (320+offset) = 320*320 + 2*320*offset + offset*offset
+        r2 <= 320*320; // remainder is calculated in the next block
+      end else if (x > 640) begin
+        // remainder of (320+offset)^2 from the above ^^^
+        if (x-640 <= offset_x)
+          r2 <= r2 + 2*320 + offset_x;
+      end else if (video_active & x == 0) begin
+        r1 <= r1 + 2*p_y + 1;
+      end else if (video_active) begin
+        r2 <= r2 + 2*p_x + 1;
+      end
+
+      // 60 pixels circle for the title text "Drop"
+      // calculate the number of pixels in the circle per scanline, store in the register
+      // to reuse it for all 4 symbols 'D', 'r', 'o', 'p'
+      if (!video_active & y[6:0] == 0) begin
+        title_r <= 64*64+64*64;
+      end else if (x == 640) begin
+        title_r <= title_r + 2*(y[6:0]-64)+1 - 64*2;
+        title_r_pixels_in_scanline <= 0;
+      end else if (x > 640 && x < 640+128) begin
+        title_r <= title_r + 2*(x[6:0]-64)+1;
+        if (x > 640+64 & title_r < 60*60)
+          title_r_pixels_in_scanline <= title_r_pixels_in_scanline + 1; // count pixels in circle for each scanline
+      end
+    end
+  end
+
+  wire signed [22:0] dot = (r * (128-frame)) >> (9+((frame[6:4]+1)>>1) );  // zoom on snare
+  wire [15:0] dot_sq = dot[7:0] * dot[7:0];
+
+  wire zoom_mode = part == 5 | part == 6;
+  wire signed [22:0] dot2 = (dot_sq * frame) >> (15 - 2*zoom_mode);
+
+  // mode A/B select different angle and zoom factor for the stripes
+  // if neither mode A nor B is chosen, then it's a tunnel effect
+  wire mode_a = part == 0 | part == 1 | part == 2 | part == 5;
+  wire mode_b = part == 0 | part == 4; // circles are closer
+  wire [7:0] stripes =   p_y*mode_a - p_x/2*mode_a +
+                            p_y*(frame[7:5]+1'd1)*mode_b - p_x*(frame[6:5]+1'd1)*mode_b;
+
+  wire fractal_mode = part == 1 | part == 6;
+  wire [7:0] out = fractal_mode? // Sierpinsky fractal
+                    -(y & 8'h7f & p_x) + (r>>11):
+                    dot2 + stripes;
+
+  // generate title pixels
+  wire ringR = y[9:7] == 3'b010 & |x[9:7] & (x[6:0] < title_r_pixels_in_scanline) &
+      ~(y[6] & (x[9:7] == 2));
+  wire ringL = y[9:7] == 3'b010 & x[9:7] == 3'b010 & (~x[6:0] < title_r_pixels_in_scanline);
+  // column on every odd 64 pixel sections except 0, 5 and 8th:
+  //    .DDRR.OPP.
+  //    012345678 
+  wire columns = x[6] & x[8:6] != 5 & ~x[9] & (y[9:7] == 2 | y[9:7] == 3) & y[7:0] > 4 & (y[7:0] < 124 | x[8]);
+  wire title = ringR | ringL | columns;
+  
+  // 0: title + wakes
+  // 1: red/golden Sierpinsky fractal
+  // 2: drop zoom 1
+  // 3: tunnel
+  // 4: red wakes
+  // 5: drop zoom 2
+  // 6: multi-color Sierpinsky fractal
+  // 7: title + tunnel
+
+wire [2:0] part_org = frame_counter[9-:3];
+// during a glitch pulse, randomly override the scene selection
+wire [2:0] part = (glitch & glitch_rnd[15]) ? glitch_rnd[7-:3] : part_org;
+
+wire [5:0] rgb_org =
+  (~video_active) ? 6'b00_00_00 :
+  (part == 0) ? { &out[5:3] | title ? 6'b11_11_11 : 6'b00_00_00 } :           // title + wakes
+  (part == 1) ? { &out[5:2] * out[1-:2], &out[6:0] * out[1-:2], 2'b00 } :     // red/golden Sierpinsky
+  (part == 3) ? { |out[7:6] ? {4'b11_00, dot[6:5]} : out[5:4] } :             // tunnel
+  (part == 4) ? { &out[6:4] * 6'b11_00_00 | &out[6:3]*dot[7]*6'b00_00_10 } :  // red wakes
+  (part == 6) ? { out[7-:2], out[6-:2], out[5-:2] } :                         // multi-color Sierpinsky
+  (part == 7) ? { |out[7:6] ? {4'b11_00, dot[6:5]} : out[5:4] } |
+                { 6{title & (frame_counter[6:0] >= 96) }  } :                 // title + tunnel, the title is delayed by 1.5 beat
+                { out[7-:2], out[7-:2], out[7-:2] } | {4'b0,~dot[6-:2]};
+
+// during a glitch pulse, randomly XOR-scramble the palette (visible area only,
+// blanking stays black so sync/porch integrity is preserved)
+wire [5:0] glitch_palette = {glitch_rnd[13:12], glitch_rnd[11:10], glitch_rnd[9:8]};
+assign {R,G,B} = rgb_org ^ ({6{glitch & glitch_rnd[14]}} & glitch_palette & {6{video_active}});
+
+  reg [11:0] frame_counter;
+  reg frame_counter_frac;
+  always @(posedge clk) begin
+    if (~rst_n) begin
+      frame_counter <= 0;
+      frame_counter_frac <= 0;
+
+    end else begin
+      
+      if (x == 0 && y == 0) begin
+        frame_counter <= frame_counter + 1; // timer goes twice faster in VGA playground
+                                            // than in the actual demo to compensate
+                                            // for slower framerate in the browser
+      end
+    end
+  end
 
 endmodule

@@ -9,11 +9,15 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-This project is the default **VGA Playground "Stripes" example** design, packaged as a Tiny Tapeout project. It generates a 640x480 @ 60 Hz VGA signal (25.175 MHz pixel clock) and displays an animated diagonal stripes pattern.
+This project is a modified version of the **"Drop"** ASIC demoscene entry (based on [rejunity/tt08-vga-drop](https://github.com/rejunity/tt08-vga-drop), Apache-2.0). It is a pure HDL audio/visual demo: no CPU, no GPU, no RAM — it *races the beam*, computing every pixel of the 640x480@60Hz VGA signal (25.175 MHz pixel clock) on the fly as the scanline is drawn.
 
-The `hvsync_generator` module produces the horizontal and vertical sync timing for the standard 640x480 VGA mode, and reports the current beam position as `pix_x` / `pix_y`, plus a `video_active` flag that is high only while the beam is inside the visible area.
+The `hvsync_generator` module produces the horizontal/vertical sync timing and reports the current beam position (`x`, `y`). Clever incremental arithmetic (no multipliers or framebuffers) computes the visuals per scanline: circle/stripes/tunnel effects, a Sierpinsky fractal, and the "Drop" title rings. A 12-bit frame counter drives the scene sequencing — the demo cycles through 8 "parts" (title + wakes, fractals, drop zooms, tunnel, wakes).
 
-The stripes pattern is generated purely combinationally from the beam position: the pattern is formed from selected bits of `pix_x` (shifted by a per-frame `counter`, which increments once per frame to animate the stripes scrolling) and `pix_y`. Each of the R, G, B channels is 2 bits wide, giving 64 possible colors.
+**The modification — a "glitcher"**: a 16-bit LFSR, advanced once per scanline, drives a frame timer that alternates between short glitch pulses (~100–350 ms) and quiet periods (~0.6–1.1 s, roughly one glitch per second). While a pulse is active it corrupts hardcoded values:
+
+1. The image center gets a random per-scanline displacement of -16..+15 pixels (image warps/tears)
+2. The scene "part" selection is randomly overridden (random scene flashes)
+3. The color palette is randomly XOR-scrambled (visible area only — blanking stays black so sync integrity is preserved)
 
 The 8 output pins map directly to the TinyVGA Pmod pinout:
 
@@ -28,11 +32,15 @@ The 8 output pins map directly to the TinyVGA Pmod pinout:
 | uo[6] | B0 (blue, LSB) |
 | uo[7] | HSync |
 
+The 8 input pins are unused (reserved for future interactivity).
+
 ## How to test
 
-Connect a TinyVGA Pmod (VGA output) to the Tiny Tapeout demo board output header, attach a VGA monitor, and watch the animated stripes scroll across the screen. The design needs no inputs - the pattern animates by itself.
+Connect a TinyVGA Pmod (VGA output) to the Tiny Tapeout demo board output header, attach a VGA monitor, and watch the "Drop" demo — tunnel, fractal and zoom scenes cycling with the title — interrupted by a pseudo-random glitch roughly once per second.
 
 You can also preview the design in the browser: open [VGA Playground](https://vga-playground.com/?repo=https://github.com/weiliangng/tt-vga-demo).
+
+Original demo video (without the glitcher): https://youtu.be/jJBU0J2ceMM
 
 ## External hardware
 

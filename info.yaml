@@ -1,9 +1,9 @@
 # Tiny Tapeout project information
 project:
-  title:        "VGA Stripes Demo"      # Project title
+  title:        "VGA Drop Glitcher"      # Project title
   author:       "weiliangng"      # Your name
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "Animated VGA stripes pattern (VGA Playground default example)"      # One line description of what your project does
+  description:  "Demoscene 'Drop' visual demo with a pseudo-random glitch effect (races the beam, no CPU/RAM)"      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     25175000       # Clock frequency in Hz (or 0 if not applicable)
 

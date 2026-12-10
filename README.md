@@ -1,8 +1,8 @@
 ![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
 
-# VGA Stripes Demo (Tiny Tapeout)
+# VGA Drop Glitcher (Tiny Tapeout)
 
-A Tiny Tapeout project displaying an animated VGA stripes pattern - based on the default [VGA Playground](https://vga-playground.com) example. See the [project documentation](docs/info.md) for details.
+A Tiny Tapeout project running the "Drop" demoscene visual demo, modified with a pseudo-random glitcher effect - races the beam, no CPU/RAM. See the [project documentation](docs/info.md) for details.
 
 - [Read the documentation for project](docs/info.md)
 
