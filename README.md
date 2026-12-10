@@ -1,6 +1,8 @@
 ![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
 
-# Tiny Tapeout Verilog Project Template
+# VGA Stripes Demo (Tiny Tapeout)
+
+A Tiny Tapeout project displaying an animated VGA stripes pattern - based on the default [VGA Playground](https://vga-playground.com) example. See the [project documentation](docs/info.md) for details.
 
 - [Read the documentation for project](docs/info.md)
 
