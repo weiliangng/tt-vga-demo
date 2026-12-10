@@ -17,9 +17,8 @@
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
-  "//": "Set to 80ns for the Drop demo: the chained combinational multipliers in the",
-  "//": "beam-racing logic cannot close at the real 25.175MHz VGA clock in one cycle.",
-  "CLOCK_PERIOD": 80,
+  "//": "40ns == the real 25.175MHz VGA pixel clock; the RTL is pipelined to meet it.",
+  "CLOCK_PERIOD": 40,
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,

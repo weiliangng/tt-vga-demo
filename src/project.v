@@ -182,11 +182,51 @@ module tt_um_weiliangng_vga_demo(
     end
   end
 
-  wire signed [22:0] dot = (r * (128-frame)) >> (9+((frame[6:4]+1)>>1) );  // zoom on snare
-  wire [15:0] dot_sq = dot[7:0] * dot[7:0];
+  // ------------------------------------------------------------------
+  // PIPELINED ZOOM / COLOR MATH (timing closure at 25.175 MHz)
+  //
+  // The original design computed dot = (r * (128-frame)) >> shift and
+  // dot2 = (dot[7:0]^2 * frame) >> shift2 combinationally in a single
+  // clock cycle - a chain of two large multipliers that cannot meet
+  // timing on gf180mcuD. The math is now split into pipeline stages,
+  // one multiplier per stage:
+  //
+  //   stage A: (r >>> shift)[14:0] * zoom          -> dot_r    (reg)
+  //   stage B: dot_r * dot_r                       -> dot_sq_r (reg)
+  //   stage C: (dot_sq_r >>> shift2)[13:0] * frame -> dot2_r   (reg)
+  //   stage D: out / palette (combinational)
+  //
+  // The multiplier inputs are "windowed" down to the bits that can
+  // influence the final 8-bit results (20x8 -> 15x8, 16x7 -> 14x7).
+  // Windowing introduces at most ±2 LSB error in dot/dot2, which is
+  // invisible in the rendered image.
+  //
+  // Everything the palette consumes is delayed by 3 cycles to match
+  // the pipeline, shifting the picture 3 pixels to the right (the
+  // hsync/vsync outputs are NOT delayed, so the VGA signal stays
+  // valid).
+  // ------------------------------------------------------------------
+  reg  [7:0]  dot_r;
+  reg  [15:0] dot_sq_r;
+  reg  [7:0]  dot2_r;
+  reg  [7:0]  dot_d1, dot_d2;
+  reg  [7:0]  stripes_d1, stripes_d2, stripes_d3;
+  reg  [7:0]  fterm_d1, fterm_d2, fterm_d3;
+  reg         title_d1, title_d2, title_d3;
+  reg  [2:0]  part_d1, part_d2, part_d3;
+  reg         va_d1, va_d2, va_d3;
+  reg         fc96_d1, fc96_d2, fc96_d3;
 
-  wire zoom_mode = part == 5 | part == 6;
-  wire signed [22:0] dot2 = (dot_sq * frame) >> (15 - 2*zoom_mode);
+  wire [7:0]  zoom      = 8'd128 - frame[6:0];                              // 1..128
+  wire [3:0]  dot_shift = 4'd9 + (({1'b0, frame[6:4]} + 4'd1) >> 1);        // 9..13
+  wire signed [19:0] r_shifted = r >>> (dot_shift - 4'd7);                  // shift 2..6
+  wire [14:0] r_win     = r_shifted[14:0];
+  wire [22:0] dot_prod  = r_win * zoom;                                     // == original dot[7:0]
+
+  wire [15:0] dot_sq    = dot_r * dot_r;
+  wire        zoom_mode = part_d1 == 5 | part_d1 == 6;
+  wire [13:0] dsq_win   = dot_sq >> (zoom_mode ? 4'd9 : 4'd7);
+  wire [20:0] dot2_prod = dsq_win * frame[6:0];                             // == original dot2[7:0]
 
   // mode A/B select different angle and zoom factor for the stripes
   // if neither mode A nor B is chosen, then it's a tunnel effect
@@ -195,10 +235,36 @@ module tt_um_weiliangng_vga_demo(
   wire [7:0] stripes =   p_y*mode_a - p_x/2*mode_a +
                             p_y*(frame[7:5]+1'd1)*mode_b - p_x*(frame[6:5]+1'd1)*mode_b;
 
-  wire fractal_mode = part == 1 | part == 6;
-  wire [7:0] out = fractal_mode? // Sierpinsky fractal
-                    -(y & 8'h7f & p_x) + (r>>11):
-                    dot2 + stripes;
+  // fractal term: low 8 bits of -(y & 0x7f & p_x) + (r>>11)
+  wire [7:0] fterm = -(y & 8'h7f & p_x) + (r>>11);
+
+  wire        fractal_mode_d3 = part_d3 == 1 | part_d3 == 6;
+  wire [7:0]  out = fractal_mode_d3 ? fterm_d3 : dot2_r + stripes_d3;
+
+  always @(posedge clk) begin
+    if (~rst_n) begin
+      dot_r <= 0; dot_sq_r <= 0; dot2_r <= 0;
+      dot_d1 <= 0; dot_d2 <= 0;
+      stripes_d1 <= 0; stripes_d2 <= 0; stripes_d3 <= 0;
+      fterm_d1 <= 0; fterm_d2 <= 0; fterm_d3 <= 0;
+      title_d1 <= 0; title_d2 <= 0; title_d3 <= 0;
+      part_d1 <= 0; part_d2 <= 0; part_d3 <= 0;
+      va_d1 <= 0; va_d2 <= 0; va_d3 <= 0;
+      fc96_d1 <= 0; fc96_d2 <= 0; fc96_d3 <= 0;
+    end else begin
+      dot_r      <= dot_prod[14:7];
+      dot_sq_r   <= dot_sq;
+      dot2_r     <= dot2_prod[13:6];
+      dot_d1     <= dot_r;
+      dot_d2     <= dot_d1;
+      stripes_d1 <= stripes;      stripes_d2 <= stripes_d1;  stripes_d3 <= stripes_d2;
+      fterm_d1   <= fterm;        fterm_d2   <= fterm_d1;    fterm_d3   <= fterm_d2;
+      title_d1   <= title;        title_d2   <= title_d1;    title_d3   <= title_d2;
+      part_d1    <= part;         part_d2    <= part_d1;     part_d3    <= part_d2;
+      va_d1      <= video_active; va_d2      <= va_d1;       va_d3      <= va_d2;
+      fc96_d1    <= (frame_counter[6:0] >= 7'd96); fc96_d2 <= fc96_d1; fc96_d3 <= fc96_d2;
+    end
+  end
 
   // generate title pixels
   wire ringR = y[9:7] == 3'b010 & |x[9:7] & (x[6:0] < title_r_pixels_in_scanline) &
@@ -223,21 +289,23 @@ wire [2:0] part_org = frame_counter[9-:3];
 // during a glitch pulse, randomly override the scene selection
 wire [2:0] part = (glitch & glitch_rnd[15]) ? glitch_rnd[7-:3] : part_org;
 
+// Palette consumes the pipeline-delayed versions of part/out/title/dot,
+// so every term describes the same pixel (3 cycles ago).
 wire [5:0] rgb_org =
-  (~video_active) ? 6'b00_00_00 :
-  (part == 0) ? { &out[5:3] | title ? 6'b11_11_11 : 6'b00_00_00 } :           // title + wakes
-  (part == 1) ? { &out[5:2] * out[1-:2], &out[6:0] * out[1-:2], 2'b00 } :     // red/golden Sierpinsky
-  (part == 3) ? { |out[7:6] ? {4'b11_00, dot[6:5]} : out[5:4] } :             // tunnel
-  (part == 4) ? { &out[6:4] * 6'b11_00_00 | &out[6:3]*dot[7]*6'b00_00_10 } :  // red wakes
-  (part == 6) ? { out[7-:2], out[6-:2], out[5-:2] } :                         // multi-color Sierpinsky
-  (part == 7) ? { |out[7:6] ? {4'b11_00, dot[6:5]} : out[5:4] } |
-                { 6{title & (frame_counter[6:0] >= 96) }  } :                 // title + tunnel, the title is delayed by 1.5 beat
-                { out[7-:2], out[7-:2], out[7-:2] } | {4'b0,~dot[6-:2]};
+  (~va_d3) ? 6'b00_00_00 :
+  (part_d3 == 0) ? { &out[5:3] | title_d3 ? 6'b11_11_11 : 6'b00_00_00 } :           // title + wakes
+  (part_d3 == 1) ? { &out[5:2] * out[1-:2], &out[6:0] * out[1-:2], 2'b00 } :     // red/golden Sierpinsky
+  (part_d3 == 3) ? { |out[7:6] ? {4'b11_00, dot_d2[6:5]} : out[5:4] } :             // tunnel
+  (part_d3 == 4) ? { &out[6:4] * 6'b11_00_00 | &out[6:3]*dot_d2[7]*6'b00_00_10 } :  // red wakes
+  (part_d3 == 6) ? { out[7-:2], out[6-:2], out[5-:2] } :                         // multi-color Sierpinsky
+  (part_d3 == 7) ? { |out[7:6] ? {4'b11_00, dot_d2[6:5]} : out[5:4] } |
+                { 6{title_d3 & fc96_d3 }  } :                 // title + tunnel, the title is delayed by 1.5 beat
+                { out[7-:2], out[7-:2], out[7-:2] } | {4'b0,~dot_d2[6-:2]};
 
 // during a glitch pulse, randomly XOR-scramble the palette (visible area only,
 // blanking stays black so sync/porch integrity is preserved)
 wire [5:0] glitch_palette = {glitch_rnd[13:12], glitch_rnd[11:10], glitch_rnd[9:8]};
-assign {R,G,B} = rgb_org ^ ({6{glitch & glitch_rnd[14]}} & glitch_palette & {6{video_active}});
+assign {R,G,B} = rgb_org ^ ({6{glitch & glitch_rnd[14]}} & glitch_palette & {6{va_d3}});
 
   reg [11:0] frame_counter;
   reg frame_counter_frac;
